@@ -1,0 +1,116 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Serverless URL Shortener - Lambda + API Gateway + DynamoDB.
+  POST /shorten creates a short code, GET /{short_code} redirects to the long URL.
+
+Parameters:
+  StageName:
+    Type: String
+    Default: Prod
+    Description: API Gateway stage name
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 10
+    MemorySize: 128
+    Tracing: Active
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref UrlMappingsTable
+
+Resources:
+
+  # ------------------------------------------------------------------
+  # DynamoDB table: short_code -> long_url mappings
+  # ------------------------------------------------------------------
+  UrlMappingsTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      TableName: UrlMappings
+      PrimaryKey:
+        Name: short_code
+        Type: String
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      Tags:
+        Project: url-shortener
+
+  # ------------------------------------------------------------------
+  # Lambda: CreateShortUrl  (POST /shorten)
+  # ------------------------------------------------------------------
+  CreateShortUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: url-shortener-create
+      CodeUri: src/create_url/
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          DOMAIN: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"
+      Events:
+        ShortenApi:
+          Type: Api
+          Properties:
+            Path: /shorten
+            Method: POST
+            RestApiId: !Ref RestApi
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt UrlMappingsTable.Arn
+
+  # ------------------------------------------------------------------
+  # Lambda: RedirectUrl  (GET /{short_code})
+  # ------------------------------------------------------------------
+  RedirectUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: url-shortener-redirect
+      CodeUri: src/redirect/
+      Handler: app.lambda_handler
+      Events:
+        RedirectApi:
+          Type: Api
+          Properties:
+            Path: /{short_code}
+            Method: GET
+            RestApiId: !Ref RestApi
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt UrlMappingsTable.Arn
+
+  # ------------------------------------------------------------------
+  # Explicit REST API with CORS configured
+  # ------------------------------------------------------------------
+  RestApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: url-shortener-api
+      StageName: !Ref StageName
+      Cors:
+        AllowOrigin: "'*'"
+        AllowMethods: "'GET, POST, OPTIONS'"
+        AllowHeaders: "'Content-Type'"
+      TracingEnabled: true
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL of the API
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"
+  ShortenEndpoint:
+    Description: POST here to create short URLs
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/shorten"
+  TableName:
+    Description: DynamoDB table storing URL mappings
+    Value: !Ref UrlMappingsTable
